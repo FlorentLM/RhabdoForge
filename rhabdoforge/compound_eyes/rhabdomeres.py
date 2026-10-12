@@ -26,7 +26,8 @@ class RhabdomereBundle:
             offsets into angular shifts, and the distance at which the Snyder acceptance angle is
             evaluated. Required when R > 1.
         - pupil_distance_um: float, How close the pupil's screening-pigment granules sit to the
-            rhabdomere boundary when fully light-adapted (μm). Only used by waveguide models.
+            rhabdomere boundary when fully light-adapted (μm). Waveguide models read it as the modal pigment overlap,
+            other models as a geometric shrink of the rhabdomere.
             0.0 is the mathematical extreme (and probably unrealistic), ~0.2 reproduces the ~6x sensitivity
             drop Stavenga 2004 reports for Musca.
         - ref_aperture_um: float (optional), Aperture (μm) of the reference lens that focal_um, tip_distance_um

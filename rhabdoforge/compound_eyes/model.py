@@ -38,6 +38,10 @@ from rhabdoforge.compound_eyes.helpers.alignment import BundlesAligner
 from rhabdoforge.compound_eyes.helpers.spectral import RGB_NM
 from rhabdoforge.compound_eyes.views import SpatialQueries, BaseView, OmmatidiumView, EyeView, RhabdomereView
 
+# Fraction of the rhabdomere diameter the pupil mechanism removes at h = 0 (for non-waveguide models only)
+PUPIL_MAX_CLOSURE = 0.5
+
+
 if TYPE_CHECKING:
     from rhabdoforge.compound_eyes.helpers.acceptance import AcceptanceModel
     from rhabdoforge.compound_eyes.helpers.alignment import AlignmentResult
@@ -1111,6 +1115,7 @@ class Model(SpatialQueries, BaseView):
         self._buf['closed_pupil_transmit'] = 1.0
 
         if not isinstance(self._acceptance_model, WaveguideAcceptance):
+            self._geometric_pupil_approx()
             return
 
         h = self._bundle.pupil_distance_um
@@ -1161,6 +1166,64 @@ class Model(SpatialQueries, BaseView):
 
         self._buf['closed_pupil_ratio'] = ratio
         self._buf['closed_pupil_transmit'] = transmit
+
+    def _lit_diameters(self) -> np.ndarray:
+        """
+        Effective rhabdomere diameters (R,) with the pupil closed for non-waveguide models.
+
+        Heuristic for the pigment eating the field's outer edge:
+            d_lit = d * (1 - PUPIL_MAX_CLOSURE * b / (b + h)), b = d / 2
+            h = inf (dark): d_lit = d. h = 0: d_lit = d * (1 - PUPIL_MAX_CLOSURE)
+        """
+
+        d = np.broadcast_to(self._rhab_optics().diameter_um.astype(np.float64), (self._R,))
+        h = self._bundle.pupil_distance_um
+
+        if h is None or not np.isfinite(h):
+            return d.copy()
+
+        b = d / 2.0
+        return d * (1.0 - PUPIL_MAX_CLOSURE * b / (b + max(h, 0.0)))
+
+    def _geometric_pupil_approx(self) -> None:
+        """
+        Pupil for non-waveguide models: `pupil_distance_um` but read geometrically.
+
+        - With a focal length (Snyder-like optics): the narrower rhabdomere shrinks the geometric blur term
+        (the diffraction term is not changed) and sensitivity falls by the ratio of diffraction-spot energy
+        (Gaussian, HWHM lambda/D) captured by the lit vs. dark aperture.
+        - Without optics: just a linear shrink of the RF, sensitivity by area.
+        """
+
+        optics = self._rhab_optics()
+        d = np.broadcast_to(optics.diameter_um.astype(np.float64), (self._R,))[None, :]
+
+        d_lit = self._lit_diameters()[None, :]
+        lam = np.broadcast_to(optics.wavelength_um.astype(np.float64), (self._R,))[None, :]
+
+        if self._bundle.focal_um is None:
+            ratio = np.broadcast_to(d_lit / d, (self._N, self._R))
+            transmit = np.broadcast_to((d_lit / d)[..., None] ** 2, (self._N, self._R, 3))
+        else:
+            f = np.clip(self._buf['focal_um'].astype(np.float64), 1e-6, None)[:, None]
+            D = np.clip(self._buf['aperture_um'].astype(np.float64), 1e-6, None)[:, None]
+
+            def rho(diam):
+                return np.hypot(np.arctan(diam / f), lam / D)
+
+            ratio = rho(d_lit) / rho(d)
+
+            lam_ch = lam[..., None] if self._channel_nm is None else (self._channel_nm * 1e-3)[None, None, :]
+            sigma = lam_ch / D[..., None]   # (N, R, 3)
+
+            def captured(diam):
+                theta = np.arctan(diam / 2.0 / f)[..., None]
+                return -np.expm1(-np.log(2.0) * (theta / sigma) ** 2)
+
+            transmit = np.broadcast_to(captured(d_lit) / np.maximum(captured(d), 1e-300), (self._N, self._R, 3))
+
+        self._buf['closed_pupil_ratio'] = ratio.astype(np.float32)
+        self._buf['closed_pupil_transmit'] = transmit.astype(np.float32)
 
     def _bake_modes(self) -> None:
         """
@@ -1295,11 +1358,13 @@ class Model(SpatialQueries, BaseView):
         rest = np.hypot(np.arctan(d_rhab / d_rest), rho_diff)
         moved = np.hypot(np.arctan(d_rhab / (d_rest + ampl)), rho_diff)
 
-        # No pupupil mechanism in Snyder model yet, dark and lit ratios are the same
-        #TODO: Include a simple pupil mechanism in Snyder model
-        floor = (moved / np.maximum(rest, 1e-12)).astype(np.float32)
-        self._buf['saccade_ratio_dark'] = floor
-        self._buf['saccade_ratio_lit'] = floor
+        self._buf['saccade_ratio_dark'] = (moved / np.maximum(rest, 1e-12)).astype(np.float32)
+
+        # Lit: same but with the pupil "narrowed" rhabdomere
+        d_lit = self._lit_diameters()[None, :]
+        rest_lit = np.hypot(np.arctan(d_lit / d_rest), rho_diff)
+        moved_lit = np.hypot(np.arctan(d_lit / (d_rest + ampl)), rho_diff)
+        self._buf['saccade_ratio_lit'] = (moved_lit / np.maximum(rest_lit, 1e-12)).astype(np.float32)
 
     # Public - Bundle alignment refinement (post-superposition)
 
