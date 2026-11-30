@@ -2,7 +2,7 @@
 Acceptance models: pluggable providers of the per-rhabdomere rest Δρ field.
 
 An 'AcceptanceModel' is any callable that, given per-lens optics and per-rhabdomere anatomy,
-returns the (N, R, 2) rest half-widths (minor, major) in radians.
+returns the (N, R, 2) rest acceptance angles Δρ (FWHM, minor, major) in radians.
 
     - SnyderAcceptance: consumes focal length + aperture (physical Δρ)
     - SamplingAcceptance: consumes the lattice IOA and a dimensionless ratio (eye parameter p):  Δρ = p · Δφ
@@ -112,9 +112,9 @@ class RhabdomereOptics:
 @runtime_checkable
 class AcceptanceModel(Protocol):
     """
-    A provider of per-rhabdomere rest acceptance half-widths.
+    A provider of per-rhabdomere rest acceptance angles Δρ (full width at half maximum).
 
-    Returns an (N, R, 2) float32 array of half-widths (minor, major) in radians,
+    Returns an (N, R, 2) float32 array of FWHM angles (minor, major) in radians,
     where N == lens.nb_lenses and R == rcpt.nb_rhabdomeres.
     """
 
@@ -183,7 +183,7 @@ class SamplingAcceptance:
 @dataclass(frozen=True, eq=False)  # eq=False because the field is a ndarray and array equality is not scalar
 class ExplicitAcceptance:
     """
-    Use a supplied array of half-widths verbatim.
+    Use a supplied array of acceptance angles Δρ (FWHM, rad) verbatim.
     Accepts (N,), (R,), (N, R), or (N, R, 2), broadcast to (N, R, 2).
     """
     values_rad: np.ndarray

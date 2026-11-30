@@ -523,7 +523,7 @@ class WaveguideAcceptance:
     Δρ from the [facet lens - rhabdomere waveguide] overlap integral (Stavenga 2003a).
 
     Sums the excited power (inside the rhabdomere boundary) of all bound LP modes,
-    and takes the half-width of the resulting angular sensitivity.
+    and converts the half-width of the resulting angular sensitivity to an acceptance angle (FWHM).
 
     Note: this is isotropic (minor == major), per-axis RF anisotropy comes from the lattice    # TODO: Decide if it's worth keeping
     """

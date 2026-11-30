@@ -266,8 +266,10 @@ class BaseView:
 
     interommatidial_angles = ViewField('ioa_angles', 'ommatidia')
     interommatidial_tilt = ViewField('ioa_tilt', 'ommatidia')
-    acceptance_angles_rest = ViewField('rest_acc_angles', 'rhabdomere')
-    acceptance_angles_current = ViewField('curr_acc_angles', 'rhabdomere')
+    acceptance_angles_rest = ViewField('rest_acc_angles', 'rhabdomere',
+        doc="Rhabdomeres rest acceptance angles Δρ (rad, FWHM), as (minor, major).")
+    acceptance_angles_current = ViewField('curr_acc_angles', 'rhabdomere',
+        doc="Rhabdomeres current acceptance angles (rad, FWHM), as (minor, major): rest values narrowed by pupil, microsaccade and clipping.")
 
     @property
     def hexatic_order(self) -> np.ndarray:

@@ -377,7 +377,7 @@ class Model(SpatialQueries, BaseView):
             - left / right: (N,) bool, fallback if no eye_indices
             - aperture_um: 'lens_aperture_um', 'lens_diameter', 'aperture_um'
             - interommatidial_angles_rad: 'interommatidial_angles_rad', 'ioa', 'ioa_angles', 'ioa_axes'
-            - acceptance (rest half-widths): 'acceptance_angles', 'acceptance', 'rho'
+            - acceptance (rest angles Δρ, FWHM): 'acceptance_angles', 'acceptance', 'rho'
             - bundle_orientations: 'bundle_orientations', 'chi'
             - chiralities: 'chiralities', 'chirality'
 
