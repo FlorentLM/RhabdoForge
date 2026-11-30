@@ -209,12 +209,12 @@ def sample_rays(mode, target, n, rng):
     if mode == 'Uniform':
         r = UNIFORM_RADIUS * np.sqrt(u1)
         weights = target(r)
-    elif mode == 'Mixture-of-modes iCDF' and target is waveguide:
+    elif mode == 'Mixture-of-modes' and target is waveguide:
         # sampledir_mixture(): pick a mode by weight, widen its Gaussian, reweight to the true target
         a = PROPOSAL_WIDEN * np.where(rng.random(n) < R1.w0, R1.a0, R1.a1)
         r = a * np.sqrt(-np.log(u1) / GAUSS_K)
         weights = mix_target(r) / np.maximum(mix_proposal(r), 1e-300)
-    else:   # Importance and Mixture-of-modes iCDF on a Gaussian target takes the same exact analytic path
+    else:   # Importance and Mixture-of-modes on a Gaussian target takes the same exact analytic path
         r = np.sqrt(-np.log(u1) / GAUSS_K)
 
     return r * np.cos(phi), r * np.sin(phi), weights
@@ -245,7 +245,7 @@ def sampling_curves(ax, s: PlotSettings, target, mode, color, seed):
     # Proposal p(theta)
     if mode == 'Uniform':
         py, label = np.full_like(x, UNIFORM_LEVEL), 'Uniform\n$p(\\theta)$'
-    elif mode == 'Mixture-of-modes iCDF' and target is waveguide:
+    elif mode == 'Mixture-of-modes' and target is waveguide:
         py = mix_proposal(x)
         py, label = py / py.max(), f'Mixture\n(reweighted, {PROPOSAL_WIDEN:g}$\\times$)'
     else:
@@ -403,7 +403,7 @@ def efficiency_coverage_scatter(ax, s: PlotSettings):
             color=s.dark, ha='right', va='bottom', zorder=Z_TEXT)
 
     handles = [Line2D([0], [0], marker=m, linestyle='none', markerfacecolor=s.frame, markeredgecolor='white',
-                      markersize=5.5, label=lab) for lab, m in [('Uniform', 's'), ('Importance', '^'), ('Mixture-of-modes iCDF', 'o')]]
+                      markersize=5.5, label=lab) for lab, m in [('Uniform', 's'), ('Importance', '^'), ('Mixture-of-modes', 'o')]]
     leg = ax.legend(handles=handles, loc='upper left', fontsize=s.tiny, handletextpad=0.25, borderpad=0.2,
                     labelspacing=0.2)
 
@@ -477,7 +477,7 @@ def efficiency_reach_tradeoff(ax, s: PlotSettings):
 
 # Figure
 
-STRATEGIES = ['Uniform', 'Importance', 'Mixture-of-modes iCDF']
+STRATEGIES = ['Uniform', 'Importance', 'Mixture-of-modes']
 RAND_KINDS = ['Pseudo-random', 'Stratified', 'Fibonacci', 'Halton', 'Hammersley', 'Sobol']
 
 
@@ -495,19 +495,22 @@ def build_figure(s: PlotSettings) -> plt.Figure:
         for c, (ax, strat) in enumerate(zip(rows[r], STRATEGIES)):
             sampling_curves(ax, s, target, strat, color, seed=100 * r + c)
 
-    # Bottom: randomness modes (left), efficiency plots (right)
-    bottom = outer[1].subgridspec(1, 2, width_ratios=[1.0, 1.0], wspace=0.40)
-    rand_gs = bottom[0].subgridspec(2, 3, wspace=-0.15, hspace=0.35)
+    # Bottom: efficiency plots (left), randomness modes (right)
+    bottom = outer[1].subgridspec(1, 2, width_ratios=[1.0, 1.0], wspace=0.12)
+    rand_area = bottom[1].subgridspec(1, 2, width_ratios=[1.0, 0.12], wspace=0.0)
+    rand_gs = rand_area[0].subgridspec(2, 3, wspace=-0.15, hspace=0.35)
     rand_axes = [fig.add_subplot(rand_gs[i // 3, i % 3]) for i in range(6)]
+
+    fig.subplots_adjust(left=0.06, right=0.97, top=0.905, bottom=0.07)
 
     sc = [randomness_scatter(ax, s, k) for ax, k in zip(rand_axes, RAND_KINDS)][0]
 
     p_tr, p_br = rand_axes[2].get_position(fig), rand_axes[5].get_position(fig)
 
-    cb_ax = fig.add_axes((p_tr.x1 - 0.01, p_br.y1 / 2.0, 0.015, p_tr.height * 2 - 0.02))
+    cb_ax = fig.add_axes((p_tr.x1 + 0.012, p_br.y1 / 2.0, 0.015, p_tr.height * 2 - 0.02))
     cb = fig.colorbar(sc, cax=cb_ax, orientation='vertical')
 
-    cb.set_label('Relative sensitivity $S(\\theta)$', fontsize=s.tiny, labelpad=3)
+    cb.set_label('Relative ASF $S(\\theta)$', fontsize=s.tiny, labelpad=3)
     cb.outline.set_linewidth(0.5)
     cb.ax.tick_params(labelsize=s.tiny, width=0.5, length=2)
 
@@ -516,13 +519,11 @@ def build_figure(s: PlotSettings) -> plt.Figure:
     fig.text((p_mid.x0 + p_mid.x1) / 2.0 - 0.03, p_mid.y0 - 0.05, 'Stochastic distributions',
              fontsize=s.title, ha='center', va='top', fontweight='bold')
 
-    eff_area = bottom[1].subgridspec(1, 2, width_ratios=[1.0, 0.15], wspace=0.0)   # right strip left empty
-    eff_gs = eff_area[0].subgridspec(2, 1, hspace=0.75)
+    eff_area = bottom[0].subgridspec(1, 2, width_ratios=[0.2, 1.0], wspace=0.0)
+    eff_gs = eff_area[1].subgridspec(2, 1, hspace=0.75)
 
     efficiency_coverage_scatter(fig.add_subplot(eff_gs[0]), s)
     efficiency_reach_tradeoff(fig.add_subplot(eff_gs[1]), s)
-
-    fig.subplots_adjust(left=0.06, right=0.97, top=0.905, bottom=0.07)
 
     # Headers and panel letters (after the final layout)
     for ax, strat in zip(rows[0], STRATEGIES):
@@ -532,10 +533,9 @@ def build_figure(s: PlotSettings) -> plt.Figure:
         row_header(fig, s, row[0], label, dx=0.018, colour=col)
 
     panel_letter(fig, s, 'A', rows[0][0], dy=0.02)
-    panel_letter(fig, s, 'B', bottom[0].get_position(fig), dy=0.0)
-
-    c_pos = bottom[1].get_position(fig)
-    panel_letter(fig, s, 'C', c_pos, dx=-0.055, dy=0.0)
+    b_pos = bottom[0].get_position(fig)
+    panel_letter(fig, s, 'B', b_pos, dx=0.02, dy=0.0)
+    panel_letter(fig, s, 'C', bottom[1].get_position(fig), dy=0.0)
 
     return fig
 
