@@ -15,7 +15,7 @@ from pyglm import glm
 from rhabdoforge.types import AssetType, WORLD_UP, WORLD_BACKWARD, WORLD_RIGHT
 from rhabdoforge.engine.lights import Sun, Light, DirectionalLight, PointLight, AreaLight
 from rhabdoforge.engine.movement import TransformMixin, resolve_axis
-from rhabdoforge.engine.materials_utils import load_exr_equirect, sh_irradiance, get_exr_sun
+from rhabdoforge.engine.materials_utils import load_exr_equirect, sh_irradiance, split_sun
 from rhabdoforge.utils import pretty_size, resolve_path
 
 if TYPE_CHECKING:
@@ -894,15 +894,31 @@ class Sky:
             max_height: int = 2048,
             scale: float = 1.0,
             vfov: Optional[float] = None,
-            fill: str = 'black'
+            fill: str = 'black',
+            separate_sun: bool = False,
+            max_radiance: float = 1.0e4
         ):
 
         from rhabdoforge.engine.context import get_context
         get_context()
 
         self._texture_path = resolve_path(texture_path)
-        data = load_exr_equirect(self._texture_path, max_height=max_height, scale=scale, vfov=vfov, fill=fill)
-        self.sh_coeffs = sh_irradiance(data)
+        raw = load_exr_equirect(
+            input_path=self._texture_path,
+            max_height=max_height,
+            scale=scale,
+            vfov=vfov,
+            fill=fill,
+            max_radiance=None
+        )
+
+        self.sun = None
+        ambient = raw
+        if separate_sun:
+            ambient, self.sun = split_sun(raw)
+
+        self.sh_coeffs = sh_irradiance(np.clip(ambient, 0.0, max_radiance))
+        data = np.clip(raw, 0.0, max_radiance)
 
         h, w = data.shape[:2]
 
@@ -1036,23 +1052,17 @@ class Scene:
             scale: radiance multiplier
             vfov: degrees, for cylindrical panoramas
             fill: to pad the poles of a cylinder, 'black' or 'edge' (repeat the top/bottom image rows)
-            sun: add a sun disk + light extracted from the brightest pixels (False: sky only, no lights)
+            sun: take the sun out of the sky's ambient light and make it a directional light of the same energy.
+                 False: sky only, no lights (the sun (if any) stays in the ambient light)
         """
-        self._sky = Sky(texture_path, scale=scale, vfov=vfov, fill=fill)
+        self._sky = Sky(texture_path, scale=scale, vfov=vfov, fill=fill, separate_sun=sun)
 
         if self._sun_ref:
-
             self.remove_light(self._sun_ref)    # TODO: using _sun_ref is kinda crappy
+            self._sun_ref = None
 
-            if not sun:
-                self._sun_ref = None
-                return
-
-            azim, elev, col, intensity, ang_radius = get_exr_sun(self._sky._texture_path, vfov=vfov)
-            # TODO: intensity is whack, must fix it
-            sun = Sun(azimuth=azim, elevation=elev, intensity=1.0, angular_size=ang_radius, color=col)
-            self._sun_ref = sun
-
+        if self._sky.sun is not None:
+            self._sun_ref = self._sky.sun
             self.add_light(self._sun_ref)
 
     def remove_instance(self, instance: 'Instance', prune_asset: bool = False):

@@ -3,6 +3,8 @@ import numpy as np
 from numpy.typing import ArrayLike
 from pathlib import Path
 
+from rhabdoforge.engine.lights import Sun
+
 
 def checkerboard_texture(width: int, height: int, block_size: int = 1, ratio: float = 0.5) -> np.ndarray:
     """
@@ -112,13 +114,15 @@ def load_exr_equirect(
         max_height: int = 2048,
         scale: float = 1.0,
         vfov: float | None = None,
-        fill: str = 'black'
+        fill: str = 'black',
+        max_radiance: float | None = 1.0e4
     ) -> np.ndarray:
     """
     Load an HDR equirectangular EXR as a linear float32 RGB array (H, W, 3). No tonemapping.
 
     Args:
         scale: multiplies radiance
+        max_radiance: Optional, range clip (after scale)
         vfov: degrees, treat the image as a cylinder and pad the poles with 'fill'
         fill: 'black', or 'edge' (repeat the image's top/bottom rows)
     """
@@ -140,9 +144,8 @@ def load_exr_equirect(
 
     img = np.ascontiguousarray(img, dtype=np.float32)   # just to be sure
 
-    MAX_RADIANCE = 1.0e4
     img = np.nan_to_num(img, nan=0.0, posinf=np.finfo(np.float32).max, neginf=0.0)
-    img = np.clip(img * scale, 0.0, MAX_RADIANCE).astype(np.float32)
+    img = np.clip(img * scale, 0.0, max_radiance).astype(np.float32)
 
     h, w = img.shape[:2]
 
@@ -227,43 +230,72 @@ def constant_sh(bg_color: Sequence[float]) -> np.ndarray:
     return c
 
 
-def get_exr_sun(
-        exr_path: str | Path,
-        sun_percentile: float = 99.95,
-        vfov: float | None = None
-    )-> Tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+def split_sun(
+        equirect_rgb: ArrayLike,
+        radius_deg: float = 5.0,
+        min_contrast: float = 1.0e4
+    ) -> Tuple[np.ndarray, Optional[Sun]]:
+    """
+    Separate the sun from an HDR equirect (H, W, 3, linear, unclipped), returns the image without it, and the sun.
 
-    import os
-    os.environ['OPENCV_IO_ENABLE_OPENEXR'] = '1'
-    import cv2
+    Sun is the brightest pixel, but only if at least min_contrast x image median (of the non-black pixels: padding is ignored).
+    Everything brighter than the sky (median of radius_deg -> 1.5 * radius_deg) within radius_deg is considered the Sun.
 
-    img = cv2.imread(str(exr_path), cv2.IMREAD_UNCHANGED | cv2.IMREAD_ANYCOLOR)[:, :, :3][:, :, ::-1]
-    img = np.nan_to_num(img.astype(np.float32), posinf=1e4, neginf=0.0)
+    Returns:
+        image without the sun, and a Sun light instance (None if there is none):
+            direction, color (max 1), intensity, angular_size (radius of the half-maximum disk).
+
+        intensity * color = irradiance (given to a surface facing it) / pi
+        It should replace exactly what was originally in the image.
+    """
+
+    img = np.asarray(equirect_rgb, dtype=np.float32)
     H, W = img.shape[:2]
     L = img @ np.array([0.2126, 0.7152, 0.0722], np.float32)
 
-    # Locate the sun
-    thr = np.percentile(L, sun_percentile)
-    mask = L >= thr
-    ys, xs = np.nonzero(mask)
-    cx, cy = xs.mean(), ys.mean()
+    y, x = np.unravel_index(np.argmax(L), L.shape)
+    lit = L[L > 0]
+    if not lit.size or L[y, x] < min_contrast * float(np.median(lit)):
+        return img, None
 
-    # Pixel -> direction
-    phi = (cx / W - 0.5) * 2.0 * np.pi
-    span = np.pi if vfov is None else np.radians(vfov)    # vertical extent
+    phi = ((np.arange(W) + 0.5) / W - 0.5) * (2.0 * np.pi)
+    el = (0.5 - (np.arange(H) + 0.5) / H) * np.pi
+    cos_sep = np.cos(el)[:, None] * np.cos(el[y]) * np.cos(phi[None, :] - phi[x]) + np.sin(el)[:, None] * np.sin(el[y])
+    sep = np.degrees(np.arccos(np.clip(cos_sep, -1.0, 1.0)))
 
-    theta = (0.5 - cy / H) * span
-    azimuth = np.degrees(np.arctan2(np.sin(phi) * np.cos(theta), np.cos(phi) * np.cos(theta)))
-    elevation = np.degrees(np.arcsin(np.clip(np.sin(theta), -1.0, 1.0)))
+    disk = sep < radius_deg
+    sky = np.median(img[(sep >= radius_deg) & (sep < 1.5 * radius_deg)], axis=0)
+    excess = np.clip(img - sky, 0.0, None) * disk[..., None]
 
-    # Sun radiance -> directional-light colour & intensity (solid-angle weighted)
-    sin_t = np.cos((0.5 - (np.arange(H) + 0.5) / H) * span)[:, None]      # equirect area weight
-    w = mask * sin_t
-    sun_rgb = (img * w[..., None]).reshape(-1, 3).sum(0) / max(w.sum(), 1e-6)
+    dw = (np.cos(el) * (2.0 * np.pi / W) * (np.pi / H))[:, None]
+    rgb = (excess * dw[..., None]).sum((0, 1)) / np.pi
+    intensity = float(rgb.max())
 
-    intensity = np.max(sun_rgb)
-    color = sun_rgb / max(intensity, 1e-6)
+    # Centroid of the excess = direction
+    e = excess.sum(-1) * dw
 
-    ang_radius = np.sqrt(mask.sum() / np.pi) / H * span     # Disk radius (radians)
+    d = np.stack([
+        np.cos(el)[:, None] * np.sin(phi),
+        np.broadcast_to(np.sin(el)[:, None], (H, W)),
+        np.cos(el)[:, None] * np.cos(phi)
+    ], -1)
 
-    return azimuth, elevation, color, intensity, ang_radius
+    c = (d * e[..., None]).sum((0, 1))
+    c /= np.linalg.norm(c)
+
+    half = excess.sum(-1) >= 0.5 * excess.sum(-1).max()
+    radius = float(np.sqrt((dw * half).sum() / np.pi))  # radius of the disk > half its peak
+
+    out = img.copy()
+    out[disk] = np.minimum(img[disk], sky)
+
+    sun = Sun(
+        azimuth=float(np.degrees(np.arctan2(c[0], c[2]))),
+        elevation=float(np.degrees(np.arcsin(c[1]))),
+        intensity=intensity,
+        angular_size=radius,
+        color=rgb / max(intensity, 1e-12)
+    )
+
+    return out, sun
+
