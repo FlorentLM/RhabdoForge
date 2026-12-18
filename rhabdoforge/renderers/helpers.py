@@ -8,6 +8,49 @@ from matplotlib.axes import Axes
 
 from rhabdoforge.compound_eyes import Model
 from rhabdoforge.geometry.circular import wrap_angle
+from rhabdoforge.geometry.neighbours import metric_spacing
+from rhabdoforge.geometry.spherical import spherical_to_cartesian, cartesian_to_spherical, chord_to_angle
+
+
+def spherical_cell(ring: np.ndarray, centre: np.ndarray, radius: float) -> Tuple[np.ndarray, np.ndarray]:
+    """
+    A cell of a SphericalVoronoi (ordered unit vertices) cut to the disk of 'radius' around its centre.
+    """
+    # TODO: Maybe move this one
+
+    ring = np.asarray(ring, dtype=np.float64)
+    cos_r = np.cos(radius) if np.isfinite(radius) else -1.0
+
+    if np.any(ring @ centre < cos_r):
+        nxt = np.roll(ring, -1, axis=0)
+        arcs = chord_to_angle(np.linalg.norm(nxt - ring, axis=1))
+
+        pts = []
+        for p, q, arc in zip(ring, nxt, arcs):
+            f = np.linspace(0.0, 1.0, int(np.clip(np.ceil(arc / (radius / 8)), 1, 512)), endpoint=False)[:, None]
+            pts.append(p * (1 - f) + q * f)
+
+        ring = np.vstack(pts)
+        ring /= np.linalg.norm(ring, axis=1, keepdims=True)
+
+        c = ring @ centre
+        far = c < cos_r
+        perp = ring[far] - c[far, None] * centre
+        ring[far] = cos_r * centre + np.sin(radius) * perp / np.linalg.norm(perp, axis=1, keepdims=True)
+
+    az, el = cartesian_to_spherical(ring)
+
+    step = wrap_angle(np.diff(np.r_[az, az[:1]]))
+    az = az[0] + np.r_[0.0, np.cumsum(step[:-1])]
+
+    turn = step.sum()
+    if abs(turn) > np.pi:
+        # Pole
+        end, pole = az[-1] + step[-1], np.sign(centre @ spherical_to_cartesian(0.0, np.pi / 2)) * np.pi / 2
+        az = np.r_[az, end, end, az[0]]
+        el = np.r_[el, el[0], pole, pole]
+
+    return az, el
 
 
 class HistoryRecorder:
@@ -403,14 +446,18 @@ class VisualOutput(SignalView):
             pathway: str = 'all',
             projection: str = 'equirectangular',
             edgecolor: Optional[str] = None, # None for seamless, or a colour ('#000000', 'black', 'k', etc) for outlines
-            gamma: float = 2.2
+            gamma: float = 2.2,
+            max_cell: Optional[float] = 1.0
         ) -> 'Axes':
         """
         Displays the visual output as a gapless Voronoi tessellation.
+
+            max_cell: Cells are cut to a disk of this x distance to the nearest neighbouring directions
+                      (median over 6 nearest) to avoid huge edge cells
         """
         import matplotlib.pyplot as plt
         from matplotlib.collections import PolyCollection
-        from scipy.spatial import Voronoi
+        from scipy.spatial import SphericalVoronoi, cKDTree
 
         projection = str(projection).lower() if projection else 'equirectangular'
         pathway = str(pathway).lower() if pathway else 'all'
@@ -472,21 +519,35 @@ class VisualOutput(SignalView):
         if 'periph' in pathway:
             rgb = np.repeat(np.mean(rgb, axis=-1, keepdims=True), 3, axis=-1)
 
-        # Voronoi cells on the unwrapped cylinder
-        pts = np.column_stack((az, el))
-        pts_left = np.column_stack((az - 2 * np.pi, el))
-        pts_right = np.column_stack((az + 2 * np.pi + 1e-6, el))
-        cap_x = np.linspace(-2 * np.pi, 2 * np.pi, max(100, len(az) // 10))
-        pts_top = np.column_stack((cap_x, np.full_like(cap_x, np.pi / 2 + 0.5)))
-        pts_bot = np.column_stack((cap_x, np.full_like(cap_x, -np.pi / 2 - 0.5)))
+        # Voronoi cells on the sphere, cut to a circle
+        xyz = spherical_to_cartesian(az, el).astype(np.float64)
+        xyz /= np.linalg.norm(xyz, axis=1, keepdims=True)
 
-        vor = Voronoi(np.vstack((pts, pts_left, pts_right, pts_top, pts_bot)))
+        _, first, back = np.unique(np.round(xyz, 9), axis=0, return_index=True, return_inverse=True)
 
-        polygons = []
-        for i in range(len(pts)):
-            polygons.append(vor.vertices[vor.regions[vor.point_region[i]]])
+        sv = SphericalVoronoi(xyz[first])
+        sv.sort_vertices_of_regions()
+        radius = np.full(len(first), np.inf)
+        if max_cell:
+            radius = max_cell * chord_to_angle(metric_spacing(cKDTree(xyz[first]), k=6, reduce=np.median))
 
-        if 'equirect' in projection:
+        cells = [spherical_cell(sv.vertices[region], xyz[first[k]], radius[k]) for k, region in enumerate(sv.regions)]
+
+        equirect = 'equirect' in projection
+        polygons, colours = [], []
+        for i, k in enumerate(np.ravel(back)):
+            a, e = cells[k]
+            a = a + 2 * np.pi * np.round((az[i] - np.median(a)) / (2 * np.pi))
+            shifts = [0.0]
+            if equirect:     # copies across the +-180 seam
+                shifts += [2 * np.pi] * (a.min() < -np.pi) + [-2 * np.pi] * (a.max() > np.pi)
+            else:
+                a = wrap_angle(a)
+            for sh in shifts:
+                polygons.append(np.column_stack((a + sh, e)))
+                colours.append(rgb[i])
+
+        if equirect:
             polygons = [np.degrees(p) for p in polygons]
             ax.set_xlim(-180, 180)
             ax.set_ylim(-90, 90)
@@ -494,14 +555,12 @@ class VisualOutput(SignalView):
             ax.set_ylabel('Elevation (deg)')
             ax.set_aspect('equal', adjustable='box')
         else:
-            for p in polygons:
-                p[:, 0] = wrap_angle(p[:, 0])
             ax.grid(True, alpha=0.3)
 
         # Anti-aliasing workaround: 'face' draws a mini border of the polygon's colour over the gaps left by matplotlib
         edgecolor = str(edgecolor).lower() or 'none'
         edge_c = 'face' if edgecolor == 'none' else edgecolor
-        pc = PolyCollection(polygons, facecolors=rgb, edgecolors=edge_c, linewidths=0.5, antialiaseds=True)
+        pc = PolyCollection(polygons, facecolors=np.array(colours).reshape(-1, 3), edgecolors=edge_c, linewidths=0.5, antialiaseds=True)
         ax.add_collection(pc)
 
         # TODO: Add title to plot
